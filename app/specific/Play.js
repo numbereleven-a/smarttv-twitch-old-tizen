@@ -1692,6 +1692,7 @@ function Play_AutoSelectPlayer(url, forVod) {
         Play_AutoSelecting = false;
         if (forVod) {
             PlayVod_useHls = useHls && Play_HlsSupported;
+            Play_UpdatePlayerLabel();
             PlaybackDiagnostics('Auto VOD selected: ' + (PlayVod_useHls ? 'HLS' : 'Native'));
             PlayVod_onPlayer(true);
             return;
@@ -2565,36 +2566,28 @@ function Play_EndDialogPressed(PlayVodClip) {
     else if (!Play_Endcounter) {
         if (PlayVodClip === 1) {
             Play_ReloadLive();
-        } else if (PlayVodClip === 2) {
-            if (!PlayVod_qualities.length) {
-                canhide = false;
-                Play_showWarningDialog(STR_CLIP_FAIL);
-                window.setTimeout(function () {
-                    Play_HideWarningDialog();
-                }, 2000);
-            } else {
-                PlayVod_replay = true;
+        } else if (PlayVodClip === 2 || PlayVodClip === 3) {
+            Play_EndDialogEnter = 0;
+            UserLiveFeed_Hide(true);
+            UserLiveFeed_PreventHide = false;
+            if (PlayVodClip === 2) {
+                var replay = !!PlayVod_qualities.length;
+                PlayVod_replay = replay;
+                Main_values.vodOffset = replay ? 0 : (Main_values.vodOffset || PlayVod_VodIds['#' + Main_values.ChannelVod_vodId] || 0);
                 PlayVod_PlayerCheckQualityChanged = false;
                 PlayVod_Start();
                 Play_clearPause();
-                PlayVod_currentTime = 0;
-                Chat_offset = 0;
-                Chat_Init();
-            }
-        } else if (PlayVodClip === 3) {
-            if (!PlayClip_qualities.length) {
-                canhide = false;
-                Play_showWarningDialog(STR_CLIP_FAIL);
-                window.setTimeout(function () {
-                    Play_HideWarningDialog();
-                }, 2000);
+                if (replay) {
+                    Chat_offset = 0;
+                    Chat_Init();
+                }
             } else {
-                PlayClip_replay = true;
+                PlayClip_replay = !!PlayClip_qualities.length;
                 PlayClip_PlayerCheckQualityChanged = false;
-                PlayClip_replay = true;
                 PlayClip_Start();
                 Play_clearPause();
             }
+            return;
         }
     } else if (Play_Endcounter === 1) {
         if (Main_values.Play_isHost) {

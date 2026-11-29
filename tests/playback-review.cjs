@@ -539,6 +539,14 @@ check('Clip requests stop on close and obsolete replies cannot replace a reopene
     c.PlayClip_Start();const current=stats.requests.at(-1);
     pending.respond(response);assert.equal(stats.videoPlay,plays);assert.ok(c.Play_requests.includes(current));
     current.respond(response);assert.equal(stats.videoPlay,plays+(television?1:0));assert.equal(c.Play_requests.length,0);
+    if (television) {
+      const video=c.Play_avplay_hls_player,beforeError=stats.videoPlay;
+      video.error={code:2};video.dispatch('error');
+      assert.equal(video.listeners.error.length,1);
+      assert.equal(stats.videoPlay,beforeError+1);
+      assert.equal(c.Play_onPlayerCounter,1);
+      assert.equal(stats.terminal,0);
+    }
     c.PlayClip_PreshutdownStream();c.Play_isOn=true;c.Play_LiveUseHls=true;c.initHLSPlayer();
     const live=c.hls,destroyed=stats.destroy,livePlays=stats.videoPlay;
     current.respond(response);assert.equal(c.hls,live);assert.equal(stats.destroy,destroyed);assert.equal(stats.videoPlay,livePlays);
@@ -786,7 +794,7 @@ check('Native VOD prepares before seeking and starts only after the seek complet
   assert.deepEqual(order,['buffer','buffer','prepare','seek']);assert.equal(stats.nativePlay,0);
   seekDone();assert.equal(stats.nativePlay,1);
   assert.equal(stats.timerDelays[0],15000);stats.timers[0]();assert.equal(c.PlayVod_useHls,false);
-  const other=env();other.c.Play_HlsSupported=false;other.c.PlayVod_useHls=false;
+  const other=env();other.c.PlayVod_isOn=true;other.c.Play_HlsSupported=false;other.c.PlayVod_useHls=false;
   other.c.PlayVod_UseHlsFallback('synthetic');assert.equal(other.c.PlayVod_useHls,false);assert.equal(other.stats.terminal,1);
   const normal=env();normal.c.PlayVod_isOn=true;normal.c.PlayVod_useHls=false;
   normal.c.PlayVod_playingUrl='https://example.invalid/vod.m3u8';normal.c.ChannelVod_DurationSeconds=600;
@@ -952,6 +960,7 @@ check('Auto VOD probes its rendition and ignores a response after closing',()=>{
     c.PlayVod_onPlayer();assert.equal(stats.prepare,0);assert.equal(stats.requests.length,1);
     stats.requests[0].respond('#EXTM3U\n'+(fmp4?'#EXT-X-MAP:URI="init.mp4"\n':'')+'#EXTINF:2,\nsegment');
     assert.equal(c.PlayVod_useHls,fmp4);assert.equal(stats.prepare,fmp4?0:1);
+    assert.equal(c.document.getElementById('stream_player_mode').textContent,fmp4?'HLS':'Native');
     assert.equal(c.Play_requests.length,0);
   }
   const {c,stats}=env();c.Play_PlayerMode=c.Play_PLAYER_AUTO;c.PlayVod_isOn=true;c.PlayVod_useHls=false;
@@ -1034,6 +1043,75 @@ check('Settings labels retain their meanings and chatters has its own three choi
   let dialog;c.Settings_DialogShow=obj=>dialog=obj;c.Settings_DialogShowChat();
   assert.equal(dialog.show_chatters.defaultValue,2);assert.equal(dialog.show_chatters.values.length,3);
   assert.equal(dialog.show_chatters.values[2],c.STR_SHOW_IN_CHAT_VIEWERS);
+});
+check('Native VOD fallback preserves position and ignores events from its old listener',()=>{
+  const {c,stats}=env();
+  c.PlayVod_isOn=true;c.PlayVod_useHls=false;c.Play_PlayerMode=c.Play_PLAYER_AUTO;
+  c.PlayVod_playingUrl='https://example.invalid/vod';c.ChannelVod_DurationSeconds=3600;
+  let listener;
+  c.Play_avplay.setListener=callbacks=>listener=callbacks;
+  c.Play_avplay.getDuration=()=>3600000;
+  c.PlayVod_onPlayer(true);
+  stats.pendingReady[0]();
+  listener.oncurrentplaytime(1200000);
+  listener.onerror('PLAYER_ERROR_CONNECTION_FAILED');
+  c.Play_avplay_hls_player.dispatch('loadedmetadata');
+  assert.equal(c.Play_avplay_hls_player.currentTime,1200);
+  assert.equal(c.document.getElementById('stream_player_mode').textContent,'HLS');
+
+  c.Play_offPlayer();c.PlayVod_isOn=false;c.Play_isOn=true;c.Play_LiveUseHls=true;
+  c.Play_PlayHLSUrl('https://example.invalid/live');
+  const live=c.hls;
+  c.PlayVod_useHls=false;
+  listener.onerror('PLAYER_ERROR_CONNECTION_FAILED');
+  listener.onstreamcompleted();
+  assert.equal(c.hls,live);
+  assert.equal(stats.terminal,0);
+
+  c.Play_isOn=false;c.PlayVod_isOn=true;c.PlayVod_playingUrl='https://example.invalid/new';
+  c.PlayVod_onPlayer(true);
+  const oldAttempt=listener;
+  c.PlayVod_onPlayer(true);
+  oldAttempt.onerror('PLAYER_ERROR_CONNECTION_FAILED');
+  assert.equal(c.PlayVod_useHls,false);
+});
+check('Native From Start retains saved progress until seek succeeds',()=>{
+  const {c,stats}=env();
+  c.PlayVod_isOn=true;c.PlayVod_useHls=false;c.Play_PlayerMode=c.Play_PLAYER_NATIVE;c.PlayClip_HasVOD=false;
+  c.Main_values.ChannelVod_vodId='example';c.ChannelVod_DurationSeconds=3600;
+  c.PlayVod_currentTime=1200000;c.PlayVod_VodIds['#example']=1200;
+  const saves=[];
+  c.Main_SaveValues=()=>saves.push(c.Main_values.vodOffset);
+  let succeed,fail;
+  c.Play_avplay.seekTo=(ms,ok,error)=>{assert.equal(ms,1000);succeed=ok;fail=error;};
+  c.PlayVod_JumpToStart();
+  assert.equal(c.PlayVod_VodIds['#example'],1200);assert.equal(c.PlayVod_currentTime,1200000);
+  fail();
+  assert.equal(stats.terminal,1);assert.equal(c.PlayVod_VodIds['#example'],1200);
+  assert.equal(c.PlayVod_currentTime,1200000);assert.deepEqual(saves,[]);
+  c.PlayVod_JumpToStart();succeed();
+  assert.equal(c.PlayVod_VodIds['#example'],undefined);assert.equal(c.PlayVod_currentTime,0);
+  assert.deepEqual(saves,[0]);assert.equal(stats.nativePlay,1);
+});
+check('Replay requests fresh playback data when qualities were unavailable',()=>{
+  for (const type of [2,3]) {
+    const {c,stats}=env();
+    vm.runInContext(read('app/specific/PlayClip.js'),c);
+    const noop=()=>{};
+    for (const name of ['PlayVod_SetStart','PlayVod_updateStreamerInfoValues','Main_replaceClassEmoji',
+      'PlayClip_UpdateGameInfo','Play_IconsResetFocus','Main_SaveValues','Main_handleKeyUp','Play_EndSet',
+      'UserLiveFeed_Hide','Chat_NoVod','PlayClip_loadVodOffsett','PlayClip_SetOpenVod','PlayClip_UpdateNext',
+      'Play_hideFollow']) c[name]=noop;
+    c.AddUser_UserIsSet=()=>false;c.Main_values.ChannelVod_vodId=type===2?'example':null;
+    Object.assign(c,{ChannelVod_DurationSeconds:3600,ChannelVod_title:'Test VOD',ChannelVod_game:'',ChannelVod_createdAt:'',ChannelVod_views:0,ChannelClip_title:'Test clip',ChannelClip_createdAt:'',ChannelClip_views:0});
+    c.Play_Headers=[];c.Play_vod_token=JSON.stringify({videoId:'%x'});
+    c.ChannelClip_playUrl='example';c.Main_clientIdHeader='Client-ID';c.Main_Headers_Backup=[['Client-ID','example']];
+    c.Play_controls[c.Play_controlsOpenVod]={setLable:noop};c.Play_controls[c.Play_controlsChanelCont]={setLable:noop};
+    c.Play_Endcounter=0;c.Play_EndDialogPressed(type);
+    assert.equal(stats.requests.length,1);
+    assert.equal(stats.requests[0].method,'POST');
+    assert.ok(stats.requests[0].body.includes('example'));
+  }
 });
 const failed=results.filter(r=>r.status==='FAIL').length;
 const report={kind:'offline mocked unit checks',project:path.basename(root),

@@ -28,7 +28,6 @@ var PlayClip_loadData410 = false;
 
 // Clips are progressive MP4 and play on the HTML5 <video> element
 // (Play_avplay_hls_player) via video.src, not on the native avplay.
-var PlayClip_hlsListenerBound = false;
 var PlayClip_hlsSeekApplied = false;
 
 var PlayClip_jumpTimers = [0, 5];
@@ -105,7 +104,6 @@ function PlayClip_Start() {
     Main_ShowElement('controls_holder');
 
     PlayClip_offsettime = 0;
-    PlayClip_hlsListenerBound = false;
     PlayClip_hlsSeekApplied = false;
     PlayClip_PlayerCheckCounter = 0;
     PlayClip_PlayerCheckCount = 0;
@@ -529,11 +527,12 @@ function PlayClip_onPlayer() {
 }
 
 function PlayClip_BindVideoListeners() {
-    if (!Play_avplay_hls_player || PlayClip_hlsListenerBound) return;
-    PlayClip_hlsListenerBound = true;
+    var video = Play_avplay_hls_player;
+    if (!video || video.clipListenersBound) return;
+    video.clipListenersBound = true;
 
-    Play_avplay_hls_player.addEventListener('loadedmetadata', function () {
-        if (!PlayClip_isOn) return;
+    video.addEventListener('loadedmetadata', function () {
+        if (!PlayClip_isOn || video.playbackDisposed || Play_avplay_hls_player !== video) return;
         var dur = Math.floor(Play_avplay_hls_player.duration || 0);
         if (dur) {
             PlayClip_DurationSeconds = dur;
@@ -550,8 +549,8 @@ function PlayClip_BindVideoListeners() {
         }
     });
 
-    Play_avplay_hls_player.addEventListener('timeupdate', function () {
-        if (!PlayClip_isOn) return;
+    video.addEventListener('timeupdate', function () {
+        if (!PlayClip_isOn || video.playbackDisposed || Play_avplay_hls_player !== video) return;
         if (Play_avplay_hls_player.currentTime > 0) {
             Play_avplay_hls_player.style.visibility = 'visible';
             Play_HideBlackOverlay();
@@ -561,28 +560,28 @@ function PlayClip_BindVideoListeners() {
         if (PlayClip_currentTime !== currentTime) PlayClip_updateCurrentTime(currentTime);
     });
 
-    Play_avplay_hls_player.addEventListener('playing', function () {
-        if (!PlayClip_isOn) return;
+    video.addEventListener('playing', function () {
+        if (!PlayClip_isOn || video.playbackDisposed || Play_avplay_hls_player !== video) return;
         PlayClip_offsettime = 0;
         PlayClip_bufferingcomplete = true;
         Play_HideBlackOverlay();
         Play_HideBufferDialog();
     });
 
-    Play_avplay_hls_player.addEventListener('waiting', function () {
-        if (!PlayClip_isOn) return;
+    video.addEventListener('waiting', function () {
+        if (!PlayClip_isOn || video.playbackDisposed || Play_avplay_hls_player !== video) return;
         if (!Play_BufferDialogVisible()) Play_showBufferDialog();
     });
 
-    Play_avplay_hls_player.addEventListener('ended', function () {
-        if (!PlayClip_isOn) return;
+    video.addEventListener('ended', function () {
+        if (!PlayClip_isOn || video.playbackDisposed || Play_avplay_hls_player !== video) return;
         if (PlayClip_currentTime < 1000) return;
         Play_PannelEndStart(3);
     });
 
-    Play_avplay_hls_player.addEventListener('error', function () {
-        if (!PlayClip_isOn || this.playbackDisposed || Play_avplay_hls_player !== this) return;
-        PlaybackDiagnostics.error('Clip Video', 'mediaError_' + (this.error ? this.error.code : 'unknown'));
+    video.addEventListener('error', function () {
+        if (!PlayClip_isOn || video.playbackDisposed || Play_avplay_hls_player !== video) return;
+        PlaybackDiagnostics.error('Clip Video', 'mediaError_' + (video.error ? video.error.code : 'unknown'));
         console.log('PlayClip video onerror');
         Play_onPlayerCounter++;
         if (Play_onPlayerCounter < 3) {
@@ -681,7 +680,6 @@ function PlayClip_PreshutdownStream() {
             PlaybackDiagnostics('Playback operation failed');
         }
     }
-    PlayClip_hlsListenerBound = false;
     PlayClip_hlsSeekApplied = false;
     PlayClip_hidePanel();
     PlayClip_qualities = [];
