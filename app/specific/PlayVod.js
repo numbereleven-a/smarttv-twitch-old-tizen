@@ -11,6 +11,7 @@ var PlayVod_playingTry = 0;
 
 var PlayVod_playingUrl = '';
 var PlayVod_qualities = [];
+var PlayVod_qualitiesVodId = null;
 var PlayVod_qualityIndex = 0;
 
 var PlayVod_loadingDataTry = 0;
@@ -58,12 +59,19 @@ var PlayVod_hlsSeekApplied = false;
 //Variable initialization end
 
 function PlayVod_Start() {
+    var replay = PlayVod_replay && !!PlayVod_qualities.length && !!Main_values.ChannelVod_vodId && PlayVod_qualitiesVodId === Main_values.ChannelVod_vodId;
+    if (PlayVod_qualitiesVodId !== Main_values.ChannelVod_vodId) {
+        PlayVod_qualities = [];
+        PlayVod_qualitiesVodId = null;
+        PlayVod_playingUrl = '';
+    }
     document.getElementById('vod_start_button').style.display = 'inline-block';
     Main_textContent('vod_start_button_text', STR_VOD_FROM_START);
     document.getElementById('reload_button').style.display = 'none';
     document.getElementById('to_live_button').style.display = 'none';
     Main_textContent('stream_live_delay', '');
     Play_InvalidateSession();
+    PlayVod_replay = replay;
     Play_showBufferDialog();
     Play_HideEndDialog();
     // Honor device MSE support and the player toggle: on devices without MSE
@@ -539,6 +547,7 @@ function PlayVod_loadDataError() {
 //Browsers crash trying to get the streams link
 function PlayVod_loadDataSuccessFake() {
     PlayVod_qualities = tempQualities;
+    PlayVod_qualitiesVodId = PlayVod_qualities.length ? Main_values.ChannelVod_vodId : null;
 
     PlayVod_state = Play_STATE_PLAYING;
     if (PlayVod_isOn) PlayVod_qualityChanged();
@@ -558,6 +567,7 @@ function PlayVod_loadDataSuccess(responseText) {
     } else if (PlayVod_state === Play_STATE_LOADING_PLAYLIST) {
         PlayVod_playlistResponse = responseText;
         PlayVod_qualities = Play_extractQualities(PlayVod_playlistResponse);
+        PlayVod_qualitiesVodId = PlayVod_qualities.length ? Main_values.ChannelVod_vodId : null;
         PlayVod_state = Play_STATE_PLAYING;
         if (PlayVod_isOn) PlayVod_qualityChanged();
     }
@@ -604,6 +614,7 @@ function PlayVod_isSub() {
 function PlayVod_qualityChanged() {
     window.clearInterval(PlayVod_streamCheckId);
     if (!PlayVod_qualities.length) {
+        PlayVod_replay = false;
         Play_HideBufferDialog();
         Play_PlayEndStart(2, true);
         Play_showWarningDialog('No H.264 stream at 1080p or below is available.');
@@ -678,35 +689,53 @@ var PlayVod_listener = {
         Play_PannelEndStart(2);
         console.log('onstreamcompleted:', 'date: ' + new Date());
     },
-    onerror: function (eventType, seekOffset) {
+    onerror: function (eventType, seekOffset, seekOptions) {
         if (PlayVod_isOn) PlaybackDiagnostics.error('VOD Native', eventType);
         console.log('onerror:', 'date: ' + new Date() + ' eventType: ' + eventType);
         if (PlayVod_useHls || PlayVod_switchingToHls) return;
-        PlayVod_UseHlsFallback(eventType, seekOffset);
+        PlayVod_UseHlsFallback(eventType, seekOffset, seekOptions);
     }
 };
 
-function PlayVod_BindHlsListeners() {
+function PlayVod_BindHlsListeners(seekOptions) {
     if (!Play_avplay_hls_player || Play_avplay_hls_player.vodListenersBound) return;
     Play_avplay_hls_player.vodListenersBound = true;
     PlayVod_hlsSeekApplied = false;
     var video = Play_avplay_hls_player;
-    var seekTarget = PlayVod_replay ? 0 : Main_values.vodOffset;
+    var isReplay = PlayVod_replay;
+    var seekTarget = isReplay ? 0 : Main_values.vodOffset;
+    var commitJump = !!(seekOptions && seekOptions.commitJump);
+    var fromStart = !!(seekOptions && seekOptions.fromStart);
+    var clearHistory = isReplay || !!(seekOptions && seekOptions.clearHistory);
     PlayVod_replay = false;
+    function finishReplay() {
+        if (!clearHistory) return;
+        clearHistory = false;
+        PlayVod_ClearSavedPosition();
+    }
 
     Play_avplay_hls_player.addEventListener('loadedmetadata', function () {
         if (video.playbackDisposed || Play_avplay_hls_player !== video || !PlayVod_isOn || !PlayVod_useHls) return;
-        ChannelVod_DurationSeconds = Math.floor(Play_avplay_hls_player.duration || 0);
-        if (ChannelVod_DurationSeconds) Main_textContent('progress_bar_duration', Play_timeS(ChannelVod_DurationSeconds));
-        if (seekTarget && !PlayVod_hlsSeekApplied) {
+        var duration = Math.floor(Play_avplay_hls_player.duration || 0);
+        if (duration) {
+            ChannelVod_DurationSeconds = duration;
+            Main_textContent('progress_bar_duration', Play_timeS(ChannelVod_DurationSeconds));
+        }
+        if ((seekTarget || commitJump) && !PlayVod_hlsSeekApplied) {
             try {
-                Play_avplay_hls_player.currentTime = Math.max(seekTarget, 0);
+                var target = Math.max(seekTarget, 0);
+                Play_avplay_hls_player.currentTime = target;
                 PlayVod_hlsSeekApplied = true;
-                Main_values.vodOffset = 0;
-                PlayVod_currentTime = seekTarget * 1000;
-                PlayVod_ProgresBarrUpdate(seekTarget, ChannelVod_DurationSeconds, true);
-                Chat_offset = seekTarget;
-                if (PlayClip_HasVOD) Chat_Init();
+                if (commitJump) {
+                    PlayVod_CommitJump(target, fromStart);
+                    PlayVod_ProgresBarrUpdate(target, ChannelVod_DurationSeconds, true);
+                } else {
+                    Main_values.vodOffset = 0;
+                    PlayVod_currentTime = target * 1000;
+                    PlayVod_ProgresBarrUpdate(target, ChannelVod_DurationSeconds, true);
+                    Chat_offset = target;
+                    if (PlayClip_HasVOD) Chat_Init();
+                }
             } catch (e) {
                 PlaybackDiagnostics('Playback operation failed');
             }
@@ -720,6 +749,7 @@ function PlayVod_BindHlsListeners() {
         if (Play_avplay_hls_player.currentTime > 0) {
             Play_avplay_hls_player.style.visibility = 'visible';
             Play_HideBlackOverlay();
+            finishReplay();
         }
         if (PlayVod_currentTime !== currentTime) PlayVod_updateCurrentTime(currentTime);
     });
@@ -747,10 +777,11 @@ function PlayVod_BindHlsListeners() {
         PlayVod_switchingToHls = false;
         Play_HideBlackOverlay();
         Play_HideBufferDialog();
+        finishReplay();
     });
 }
 
-function PlayVod_UseHlsFallback(reason, seekOffset) {
+function PlayVod_UseHlsFallback(reason, seekOffset, seekOptions) {
     if (!PlayVod_isOn || PlayVod_useHls) return;
     Play_nativeAttempt++;
     if (!Play_HlsSupported || Play_PlayerMode !== Play_PLAYER_AUTO) {
@@ -760,7 +791,7 @@ function PlayVod_UseHlsFallback(reason, seekOffset) {
         Play_showWarningDialog(Play_HlsSupported ? STR_NATIVE_FAILED : STR_FORMAT_NOT_SUPPORTED);
         return;
     }
-    Main_values.vodOffset = seekOffset || Main_values.vodOffset || PlayVod_currentTime / 1000;
+    Main_values.vodOffset = typeof seekOffset === 'number' ? Math.max(seekOffset, 0) : (Main_values.vodOffset || PlayVod_currentTime / 1000);
     PlayVod_useHls = true;
     PlayVod_switchingToHls = true;
     Play_UpdatePlayerLabel();
@@ -771,7 +802,7 @@ function PlayVod_UseHlsFallback(reason, seekOffset) {
         PlaybackDiagnostics('Playback operation failed');
     }
     Play_PlayHLSUrl(PlayVod_playingUrl);
-    PlayVod_BindHlsListeners();
+    PlayVod_BindHlsListeners(seekOptions);
     if (Play_ChatEnable && !Play_isChatShown()) Play_showChat();
 }
 
@@ -780,7 +811,7 @@ function PlayVod_onPlayer(playerSelected) {
 
     console.log('PlayVod_onPlayer:', 'date: ' + new Date());
 
-    if (PlayVod_useHls && Play_avplay_hls_player && Play_avplay_hls_player.vodListenersBound && !PlayVod_replay) {
+    if (PlayVod_useHls && Play_avplay_hls_player && Play_avplay_hls_player.vodListenersBound && !Play_avplay_hls_player.playbackDisposed && !PlayVod_replay) {
         Main_values.vodOffset = Play_avplay_hls_player.currentTime || Main_values.vodOffset;
     }
     if (Main_IsNotBrowser && Play_PlayerMode === Play_PLAYER_AUTO && !playerSelected) {
@@ -797,21 +828,23 @@ function PlayVod_onPlayer(playerSelected) {
         Play_StopAndCloseAndPlay(PlayVod_playingUrl);
         var attempt = ++Play_nativeAttempt;
         var session = Play_sessionId;
+        var isReplay = PlayVod_replay;
 
-        if (Main_values.vodOffset > ChannelVod_DurationSeconds) Main_values.vodOffset = 0;
+        if (ChannelVod_DurationSeconds > 0 && Main_values.vodOffset > ChannelVod_DurationSeconds) Main_values.vodOffset = 0;
 
-        var seekOffset = !PlayVod_replay ? Main_values.vodOffset : 0;
+        var seekOffset = !isReplay ? Main_values.vodOffset : 0;
         if (seekOffset) {
-            Chat_offset = Main_values.vodOffset;
+            Chat_offset = seekOffset;
             Chat_Init();
         }
         PlayVod_replay = false;
+        var replayFallback = isReplay ? {clearHistory: true} : undefined;
 
         var preparing = true;
         Play_RetryLater(function () {
             if (!preparing || attempt !== Play_nativeAttempt || !PlayVod_isOn || PlayVod_useHls) return;
             preparing = false;
-            PlayVod_UseHlsFallback('prepare timeout', seekOffset);
+            PlayVod_UseHlsFallback('prepare timeout', seekOffset, replayFallback);
         }, Play_NativePrepareTimeout * 1000);
         var prepare = function () {
             if (!preparing || attempt !== Play_nativeAttempt || session !== Play_sessionId || !PlayVod_isOn || PlayVod_useHls) return;
@@ -823,7 +856,7 @@ function PlayVod_onPlayer(playerSelected) {
                 Object.keys(PlayVod_listener).forEach(function (event) {
                     listener[event] = function (value) {
                         if (attempt !== Play_nativeAttempt || session !== Play_sessionId || !PlayVod_isOn || PlayVod_useHls) return;
-                        PlayVod_listener[event](value, preparing ? seekOffset : 0);
+                        PlayVod_listener[event](value, preparing ? seekOffset : undefined, preparing ? replayFallback : undefined);
                     };
                 });
                 Play_avplay.setListener(listener);
@@ -831,14 +864,30 @@ function PlayVod_onPlayer(playerSelected) {
                 Play_avplay.prepareAsync(
                     function () {
                         if (!preparing || attempt !== Play_nativeAttempt || session !== Play_sessionId || !PlayVod_isOn || PlayVod_useHls) return;
+                        try {
+                            var duration = Play_avplay.getDuration ? Play_avplay.getDuration() / 1000 : 0;
+                            if (duration > 0) {
+                                ChannelVod_DurationSeconds = duration;
+                                Main_textContent('progress_bar_duration', Play_timeS(ChannelVod_DurationSeconds));
+                            }
+                        } catch (ignore) {}
+                        if (ChannelVod_DurationSeconds > 0 && seekOffset > ChannelVod_DurationSeconds) {
+                            seekOffset = 0;
+                            Main_values.vodOffset = 0;
+                            Chat_offset = 0;
+                            Chat_Init();
+                        }
                         var play = function () {
                             if (!preparing || attempt !== Play_nativeAttempt || session !== Play_sessionId || !PlayVod_isOn || PlayVod_useHls) return;
                             preparing = false;
                             //successCallback
                             console.log('Play_avplay.prepareAsync Vod OK:', 'date: ' + new Date());
                             Play_avplay.play();
-                            ChannelVod_DurationSeconds = Play_avplay.getDuration() / 1000;
-                            Main_textContent('progress_bar_duration', Play_timeS(ChannelVod_DurationSeconds));
+                            if (isReplay) PlayVod_ClearSavedPosition();
+                            if (!ChannelVod_DurationSeconds && Play_avplay.getDuration) {
+                                ChannelVod_DurationSeconds = Play_avplay.getDuration() / 1000;
+                                Main_textContent('progress_bar_duration', Play_timeS(ChannelVod_DurationSeconds));
+                            }
                             if (Play_ChatEnable && !Play_isChatShown()) Play_showChat();
 
                             PlayVod_PlayerCheckCount = 0;
@@ -852,11 +901,11 @@ function PlayVod_onPlayer(playerSelected) {
                                 Play_avplay.seekTo(seekOffset * 1000, play, function () {
                                     if (attempt !== Play_nativeAttempt || session !== Play_sessionId || !PlayVod_isOn || PlayVod_useHls) return;
                                     preparing = false;
-                                    PlayVod_UseHlsFallback('seek failed', seekOffset);
+                                    PlayVod_UseHlsFallback('seek failed', seekOffset, replayFallback);
                                 });
                             } catch (error) {
                                 preparing = false;
-                                PlayVod_UseHlsFallback('seek failed', seekOffset);
+                                PlayVod_UseHlsFallback('seek failed', seekOffset, replayFallback);
                             }
                         } else play();
                     },
@@ -872,26 +921,31 @@ function PlayVod_onPlayer(playerSelected) {
                         if (Play_onPlayerCounter < 2) {
                             //try twice to recover else lower the quality
                             Play_RetryLater(function () {
-                                if (attempt === Play_nativeAttempt && PlayVod_isOn && !PlayVod_useHls) PlayVod_onPlayer(true);
+                                if (attempt === Play_nativeAttempt && PlayVod_isOn && !PlayVod_useHls) {
+                                    PlayVod_replay = isReplay;
+                                    PlayVod_onPlayer(true);
+                                }
                             }, 750);
                         } else if (PlayVod_qualityIndex < PlayVod_getQualitiesCount() - 1) {
                             console.log('Play_avplay.prepareAsync Vod NOK DropOneQuality:', 'date: ' + new Date());
                             //some device will error out due to codec issue that affect only the main Source stream quality
+                            PlayVod_replay = isReplay;
                             PlayVod_DropOneQuality();
                         } else {
                             console.log('Play_avplay.prepareAsync Vod fail too mutch exit:', 'date: ' + new Date());
-                            PlayVod_UseHlsFallback('prepareAsync', seekOffset);
+                            PlayVod_UseHlsFallback('prepareAsync', seekOffset, replayFallback);
                         }
                     }
                 );
             } catch (error) {
                 preparing = false;
-                PlayVod_UseHlsFallback('prepare failed', seekOffset);
+                PlayVod_UseHlsFallback('prepare failed', seekOffset, replayFallback);
             }
         };
         prepare();
 
     } else {
+        PlayVod_replay = false;
         if (Play_ChatEnable && !Play_isChatShown()) Play_showChat();
     }
 }
@@ -958,6 +1012,7 @@ function PlayVod_DropOneQuality(ConnectionDrop) {
 function PlayVod_shutdownStream() {
     if (PlayVod_isOn) {
         PlayVod_qualities = [];
+        PlayVod_qualitiesVodId = null;
         PlayVod_PreshutdownStream(true);
         Play_exitMain();
     }
@@ -982,6 +1037,10 @@ function PlayVod_PreshutdownStream(saveOffset) {
 function PlayVod_ClearVod() {
     document.body.removeEventListener('keydown', PlayVod_handleKeyDown);
     document.removeEventListener('visibilitychange', PlayVod_Resume);
+    PlayVod_qualities = [];
+    PlayVod_qualitiesVodId = null;
+    PlayVod_playingUrl = '';
+    PlayVod_replay = false;
     Main_values.vodOffset = 0;
     window.clearInterval(PlayVod_streamInfoTimerId);
     window.clearInterval(PlayVod_streamCheckId);
@@ -1138,6 +1197,14 @@ function PlayVod_JumpToStart() {
     if (PlayVod_jump(true) && PlayVod_useHls && Play_isNotplaying()) Play_KeyPause(2);
 }
 
+function PlayVod_ClearSavedPosition() {
+    var key = '#' + Main_values.ChannelVod_vodId;
+    if (PlayVod_VodIds[key]) {
+        delete PlayVod_VodIds[key];
+        Main_setItem('PlayVod_VodIds', JSON.stringify(PlayVod_VodIds));
+    }
+}
+
 function PlayVod_CommitJump(position, fromStart) {
     PlayVod_PlayerCheckQualityChanged = false;
     PlayClip_PlayerCheckQualityChanged = false;
@@ -1146,13 +1213,8 @@ function PlayVod_CommitJump(position, fromStart) {
         Main_values.vodOffset = position;
         Main_SaveValues();
         Main_values.vodOffset = 0;
-        if (fromStart) {
-            var key = '#' + Main_values.ChannelVod_vodId;
-            if (PlayVod_VodIds[key]) {
-                delete PlayVod_VodIds[key];
-                Main_setItem('PlayVod_VodIds', JSON.stringify(PlayVod_VodIds));
-            }
-        } else PlayVod_SaveVodIds();
+        if (fromStart) PlayVod_ClearSavedPosition();
+        else PlayVod_SaveVodIds();
     }
     Chat_offset = PlayVod_isOn ? position : ChannelVod_vodOffset;
     if (PlayClip_HasVOD) Chat_Init();
@@ -1206,7 +1268,7 @@ function PlayVod_SeekNative(position, fromStart) {
             PlayVod_isOn && !PlayVod_useHls;
     }
     function failed() {
-        if (isCurrent()) PlayVod_UseHlsFallback('seek failed');
+        if (isCurrent()) PlayVod_UseHlsFallback('seek failed', position, {commitJump: true, fromStart: !!fromStart});
     }
     try {
         if (Play_isIdleOrPlaying()) Play_avplay.pause();

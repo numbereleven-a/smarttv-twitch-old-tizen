@@ -1113,6 +1113,144 @@ check('Replay requests fresh playback data when qualities were unavailable',()=>
     assert.ok(stats.requests[0].body.includes('example'));
   }
 });
+check('VOD replay never reuses cached qualities from a previous VOD',()=>{
+  const {c,stats}=env();const noop=()=>{};
+  for (const name of ['PlayVod_SetStart','PlayVod_updateStreamerInfoValues','Main_replaceClassEmoji',
+    'PlayClip_UpdateGameInfo','PlayClip_HideShowNext','Play_IconsResetFocus','Main_SaveValues','Main_handleKeyUp','Play_EndSet',
+    'UserLiveFeed_Hide','Play_hideFollow','Chat_Clear','Play_ClearPlayer','Main_updateclock','Main_OpenSearch',
+    'PlayVod_ProgresBarrUpdate','Play_showVodDialog','Play_exitMain']) c[name]=noop;
+  c.AddUser_UserIsSet=()=>false;c.Play_Headers=[];c.Play_vod_token=JSON.stringify({videoId:'%x'});
+  c.Play_controls[c.Play_controlsChanelCont]={setLable:noop};
+  Object.assign(c,{ChannelVod_DurationSeconds:3600,ChannelVod_title:'Test',ChannelVod_game:'',ChannelVod_createdAt:'',ChannelVod_views:0});
+  c.PlayVod_isOn=true;c.Main_values.ChannelVod_vodId='vod-a';c.PlayVod_state=c.Play_STATE_LOADING_PLAYLIST;
+  c.PlayVod_loadDataSuccess('#EXTM3U\n'+rendition('720p',1280,720));
+  assert.equal(c.PlayVod_qualities.length,1);assert.equal(c.PlayVod_qualitiesVodId,'vod-a');
+  const urlA=c.PlayVod_qualities[0].url;
+  c.Play_OpenSearch(2);
+  assert.equal(c.PlayVod_qualities.length,0);assert.equal(c.PlayVod_qualitiesVodId,null);
+  c.PlayVod_qualities=[{id:'720p',url:urlA}];c.PlayVod_qualitiesVodId='vod-a';
+  c.Main_values.ChannelVod_vodId='vod-b';
+  c.PlayVod_Start();
+  assert.equal(c.PlayVod_qualities.length,0);
+  const reqBefore=stats.requests.length;const prepareBefore=stats.prepare;const playBefore=stats.videoPlay;
+  c.Play_Endcounter=0;c.Play_EndDialogPressed(2);
+  assert.equal(c.PlayVod_replay,false);
+  assert.equal(stats.requests.length,reqBefore+1);
+  assert.ok(stats.requests.at(-1).body.includes('vod-b'));
+  assert.equal(stats.prepare,prepareBefore);assert.equal(stats.videoPlay,playBefore);
+  assert.notEqual(c.PlayVod_playingUrl,urlA);
+});
+check('Closing during Auto VOD replay does not block loading the next VOD',()=>{
+  const {c,stats}=env();const noop=()=>{};
+  for (const name of ['PlayVod_SetStart','PlayVod_updateStreamerInfoValues','Main_replaceClassEmoji',
+    'PlayClip_UpdateGameInfo','PlayClip_HideShowNext','Play_IconsResetFocus','Main_SaveValues','Main_handleKeyUp','Play_EndSet',
+    'UserLiveFeed_Hide','Play_hideFollow','Chat_Clear','Play_ClearPlayer','Play_exitMain']) c[name]=noop;
+  c.AddUser_UserIsSet=()=>false;c.Play_Headers=[];c.Play_vod_token=JSON.stringify({videoId:'%x'});
+  c.Play_controls[c.Play_controlsChanelCont]={setLable:noop};
+  Object.assign(c,{ChannelVod_DurationSeconds:3600,ChannelVod_title:'Test',ChannelVod_game:'',ChannelVod_createdAt:'',ChannelVod_views:0});
+  c.Play_PlayerMode=c.Play_PLAYER_AUTO;c.PlayVod_isOn=true;c.Main_values.ChannelVod_vodId='vod-a';
+  c.PlayVod_qualities=[{id:'720p',url:'https://example.invalid/vod-a.m3u8',band:'',codec:''}];
+  c.PlayVod_qualitiesVodId='vod-a';
+  c.Play_Endcounter=0;c.Play_EndDialogPressed(2);
+  assert.equal(stats.requests.length,1);assert.equal(stats.requests[0].url,'https://example.invalid/vod-a.m3u8');
+  c.PlayVod_shutdownStream();
+  assert.equal(stats.requests[0].aborted,true);assert.equal(c.PlayVod_replay,false);
+  c.Main_values.ChannelVod_vodId='vod-b';c.PlayVod_Start();
+  assert.equal(stats.warning,0);assert.equal(stats.terminal,0);
+  assert.equal(stats.requests.length,2);assert.ok(stats.requests[1].body.includes('vod-b'));
+});
+check('Native seek fallback to HLS preserves the requested target including From Start',()=>{
+  for (const fromStart of [false,true]) {
+    const {c}=env();const saves=[];
+    c.Main_SaveValues=()=>saves.push(c.Main_values.vodOffset);
+    c.PlayVod_isOn=true;c.PlayVod_useHls=false;c.Play_PlayerMode=c.Play_PLAYER_AUTO;c.PlayClip_HasVOD=true;
+    c.Main_values.ChannelVod_vodId='example';c.ChannelVod_DurationSeconds=3600;
+    c.PlayVod_playingUrl='https://example.invalid/vod.m3u8';
+    c.PlayVod_currentTime=1200000;c.PlayVod_VodIds['#example']=1200;
+    let fail;c.Play_avplay.seekTo=(ms,ok,error)=>{fail=error;};
+    if (fromStart) c.PlayVod_JumpToStart();
+    else { c.PlayVod_TimeToJump=1500; c.PlayVod_jump(); }
+    fail();
+    assert.equal(c.PlayVod_useHls,true);
+    assert.equal(c.PlayVod_VodIds['#example'],1200);
+    assert.equal(c.PlayVod_currentTime,1200000);
+    assert.deepEqual(saves,[]);
+    c.Play_avplay_hls_player.duration=3600;
+    c.Play_avplay_hls_player.dispatch('loadedmetadata');
+    const expected=fromStart?0:1500;
+    assert.equal(c.Play_avplay_hls_player.currentTime,expected);
+    assert.equal(c.PlayVod_currentTime,expected*1000);
+    assert.equal(c.PlayVod_VodIds['#example'],fromStart?undefined:1500);
+    assert.deepEqual(saves,[expected]);
+    assert.equal(c.Main_values.vodOffset,0);
+    assert.equal(c.Chat_offset,expected);
+  }
+});
+check('Native VOD from a clip preserves its offset until AVPlay reports duration',()=>{
+  const valid=env();const seeks=[];let seekDone;
+  valid.c.Play_PlayerMode=valid.c.Play_PLAYER_AUTO;valid.c.PlayVod_isOn=true;valid.c.PlayVod_useHls=false;
+  valid.c.PlayVod_playingUrl='https://example.invalid/vod.m3u8';
+  valid.c.Main_values.vodOffset=1800;valid.c.ChannelVod_DurationSeconds=0;
+  valid.c.Play_avplay.getDuration=()=>7200000;
+  valid.c.Play_avplay.seekTo=(ms,ok)=>{seeks.push(ms);seekDone=ok;};
+  valid.c.PlayVod_onPlayer(true);
+  valid.stats.pendingReady[0]();
+  assert.equal(valid.c.ChannelVod_DurationSeconds,7200);
+  assert.deepEqual(seeks,[1800000]);
+  seekDone();assert.equal(valid.stats.nativePlay,1);
+
+  const pastEnd=env();const invalidSeeks=[];
+  pastEnd.c.Play_PlayerMode=pastEnd.c.Play_PLAYER_AUTO;pastEnd.c.PlayVod_isOn=true;pastEnd.c.PlayVod_useHls=false;
+  pastEnd.c.PlayVod_playingUrl='https://example.invalid/vod.m3u8';
+  pastEnd.c.Main_values.vodOffset=9000;pastEnd.c.ChannelVod_DurationSeconds=0;
+  pastEnd.c.Play_avplay.getDuration=()=>3600000;
+  pastEnd.c.Play_avplay.seekTo=ms=>invalidSeeks.push(ms);
+  pastEnd.c.PlayVod_onPlayer(true);
+  pastEnd.stats.pendingReady[0]();
+  assert.deepEqual(invalidSeeks,[]);
+  assert.equal(pastEnd.c.Main_values.vodOffset,0);
+  assert.equal(pastEnd.stats.nativePlay,1);
+});
+check('VOD replay clears old resume history only after playback starts from the beginning',()=>{
+  const hlsCase=env();const noop=()=>{};
+  for (const name of ['PlayVod_SetStart','PlayVod_updateStreamerInfoValues','Main_replaceClassEmoji',
+    'PlayClip_UpdateGameInfo','PlayClip_HideShowNext','Play_IconsResetFocus','Main_SaveValues','Main_handleKeyUp','Play_EndSet',
+    'UserLiveFeed_Hide','Play_hideFollow','Chat_Clear','Play_ClearPlayer','Play_exitMain']) hlsCase.c[name]=noop;
+  hlsCase.c.AddUser_UserIsSet=()=>false;hlsCase.c.Play_controls[hlsCase.c.Play_controlsChanelCont]={setLable:noop};
+  Object.assign(hlsCase.c,{ChannelVod_DurationSeconds:3600,ChannelVod_title:'Test',ChannelVod_game:'',ChannelVod_createdAt:'',ChannelVod_views:0});
+  hlsCase.c.Play_PlayerMode=hlsCase.c.Play_PLAYER_HLS;hlsCase.c.PlayVod_isOn=true;
+  hlsCase.c.Main_values.ChannelVod_vodId='example';
+  hlsCase.c.PlayVod_qualities=[{id:'720p',url:'https://example.invalid/vod.m3u8',band:'',codec:''}];
+  hlsCase.c.PlayVod_qualitiesVodId='example';
+  hlsCase.c.PlayVod_VodIds['#example']=1200;
+  hlsCase.c.Play_Endcounter=0;hlsCase.c.Play_EndDialogPressed(2);
+  assert.equal(hlsCase.c.PlayVod_VodIds['#example'],1200);
+  hlsCase.c.Play_avplay_hls_player.dispatch('playing');
+  assert.equal(hlsCase.c.PlayVod_VodIds['#example'],undefined);
+  hlsCase.c.Play_avplay_hls_player.currentTime=20;hlsCase.c.Play_avplay_hls_player.dispatch('timeupdate');
+  hlsCase.c.PlayVod_shutdownStream();
+  assert.equal(hlsCase.c.PlayVod_VodIds['#example'],undefined);
+
+  const nativeCase=env();
+  for (const name of ['PlayVod_SetStart','PlayVod_updateStreamerInfoValues','Main_replaceClassEmoji',
+    'PlayClip_UpdateGameInfo','PlayClip_HideShowNext','Play_IconsResetFocus','Main_SaveValues','Main_handleKeyUp','Play_EndSet',
+    'UserLiveFeed_Hide','Play_hideFollow']) nativeCase.c[name]=noop;
+  nativeCase.c.AddUser_UserIsSet=()=>false;nativeCase.c.Play_controls[nativeCase.c.Play_controlsChanelCont]={setLable:noop};
+  Object.assign(nativeCase.c,{ChannelVod_DurationSeconds:3600,ChannelVod_title:'Test',ChannelVod_game:'',ChannelVod_createdAt:'',ChannelVod_views:0});
+  nativeCase.c.Play_PlayerMode=nativeCase.c.Play_PLAYER_NATIVE;nativeCase.c.PlayVod_isOn=true;
+  nativeCase.c.Main_values.ChannelVod_vodId='example';
+  nativeCase.c.PlayVod_qualities=[{id:'720p',url:'https://example.invalid/vod.m3u8',band:'',codec:''}];
+  nativeCase.c.PlayVod_qualitiesVodId='example';
+  nativeCase.c.PlayVod_VodIds['#example']=1200;
+  nativeCase.c.Play_avplay.getDuration=()=>3600000;
+  nativeCase.c.Play_Endcounter=0;nativeCase.c.Play_EndDialogPressed(2);
+  assert.equal(nativeCase.c.PlayVod_VodIds['#example'],1200);
+  nativeCase.stats.pendingPrepare[0]();
+  assert.equal(nativeCase.c.PlayVod_VodIds['#example'],1200);
+  const retryTimer=nativeCase.stats.timers.at(-1);retryTimer();
+  nativeCase.stats.pendingReady.at(-1)();
+  assert.equal(nativeCase.c.PlayVod_VodIds['#example'],undefined);
+});
 const failed=results.filter(r=>r.status==='FAIL').length;
 const report={kind:'offline mocked unit checks',project:path.basename(root),
   hlsVersion:realHls.version,total:results.length,passed:results.length-failed,failed,results};

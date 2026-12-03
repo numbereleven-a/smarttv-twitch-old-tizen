@@ -212,6 +212,7 @@ function Play_InvalidateSession() {
     Play_autoRequest = null;
     Play_AutoSelecting = false;
     Play_GoLivePending = false;
+    if (typeof PlayVod_replay !== 'undefined') PlayVod_replay = false;
     for (var i = 0; i < requests.length; i++) {
         try { requests[i].abort(); } catch (ignore) {}
     }
@@ -2571,7 +2572,7 @@ function Play_EndDialogPressed(PlayVodClip) {
             UserLiveFeed_Hide(true);
             UserLiveFeed_PreventHide = false;
             if (PlayVodClip === 2) {
-                var replay = !!PlayVod_qualities.length;
+                var replay = !!PlayVod_qualities.length && !!Main_values.ChannelVod_vodId && PlayVod_qualitiesVodId === Main_values.ChannelVod_vodId;
                 PlayVod_replay = replay;
                 Main_values.vodOffset = replay ? 0 : (Main_values.vodOffset || PlayVod_VodIds['#' + Main_values.ChannelVod_vodId] || 0);
                 PlayVod_PlayerCheckQualityChanged = false;
