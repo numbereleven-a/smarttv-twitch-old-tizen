@@ -701,6 +701,68 @@
                 transform: translateX(-50%);
             }
 
+            #about_project {
+                padding: 4vh 3vw 3vh;
+                text-align: center;
+                font-family: 'Roboto', Arial, sans-serif;
+                font-size: 2.45vh;
+                line-height: 1.35;
+                color: #e6e3ed;
+                background: #17151e;
+            }
+
+            #about_project strong {
+                color: white;
+                font-family: 'Roboto-Bold', sans-serif;
+                font-size: 3.5vh;
+            }
+
+            #about_project .about_heading {
+                font-size: 5vh;
+            }
+
+            #about_version {
+                color: #c4a4ff;
+                font-size: 3.4vh;
+                margin-left: 0.4em;
+            }
+
+            .about_links {
+                display: table;
+                table-layout: fixed;
+                width: 100%;
+                margin: 3.5vh 0;
+            }
+
+            .about_link {
+                display: table-cell;
+                vertical-align: top;
+                letter-spacing: normal;
+            }
+
+            .about_link + .about_link {
+                border-left: 1px solid #494453;
+            }
+
+            .about_link img {
+                display: block;
+                width: 29vh;
+                height: 29vh;
+                margin: 1.8vh auto;
+            }
+
+            .about_address {
+                background: #262230;
+                padding: 1.5vh;
+                font-size: 2.7vh;
+                color: #ffffff;
+            }
+
+            .about_hint {
+                margin-top: 2.5vh;
+                color: #c4a4ff;
+            }
+
             div.about_text_title {
                 text-align: center;
                 width: 100%;
@@ -2102,7 +2164,32 @@
                 </div>
                 <div id="dialog_about" class="screens hide" style="z-index: 200; background: rgba(0, 0, 0, 0.75)">
                     <div class="about_dialogs" style="width: 95%; margin-left: 2.5%">
-                        <div id="dialog_about_text" class="about_text"></div>
+                        <div id="about_project">
+                            <strong class="about_heading">Twitch Old Tizen</strong><span id="about_version"></span>
+                            <div>Scan a QR code to visit the project or support development.</div>
+                            <div class="about_links">
+                                <div class="about_link">
+                                    <strong>GitHub</strong>
+                                    <img src="about/github.png" alt="Project on GitHub" />
+                                    github.com/numbereleven-a/<br />smarttv-twitch-old-tizen
+                                </div>
+                                <div class="about_link">
+                                    <strong>Boosty</strong>
+                                    <img src="about/boosty.png" alt="Support on Boosty" />
+                                    boosty.to/numbereleven
+                                </div>
+                                <div class="about_link">
+                                    <strong>Telegram Wallet</strong>
+                                    <img src="about/ton.png" alt="TON wallet address" />
+                                    USDT (Tether)<br />TON network
+                                </div>
+                            </div>
+                            <div class="about_address">USDT on TON &nbsp; UQCPR4mSZ_FgQ54Ng-0pHg8ZuBA3OtPQFccw9CKCyFGWBPFU</div>
+                            <div class="about_hint">↓ Details and licenses &nbsp; · &nbsp; OK or Back to close</div>
+                        </div>
+                        <div id="about_details" class="hide">
+                            <div id="dialog_about_text" class="about_text"></div>
+                        </div>
                     </div>
                 </div>
                 <div id="dialog_controls" class="screens hide" style="z-index: 200; background: rgba(0, 0, 0, 0.75)">

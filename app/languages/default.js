@@ -201,6 +201,7 @@ function DefaultLang() {
         STR_ABOUT_INFO_8 +
         STR_BR +
         STR_DIV_TITLE +
+        '↑ Project and support &nbsp; · &nbsp; ' +
         STR_CLOSE_THIS +
         '</div></div>';
 

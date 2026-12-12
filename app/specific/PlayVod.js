@@ -369,11 +369,8 @@ function PlayVod_Resume() {
             PlayVod_SaveOffset();
             PlayVod_SaveVodIds();
             Chat_Pause();
-            if (Main_IsNotBrowser) {
-                Play_ActivePlayer().pause();
-                Play_StopAndClose();
-                Main_values.vodOffset = parseInt(PlayVod_currentTime / 1000);
-            }
+            Play_offPlayer();
+            if (Main_IsNotBrowser && !Main_values.vodOffset) Main_values.vodOffset = Math.floor(PlayVod_currentTime / 1000);
             Play_ClearPlayer();
             UserLiveFeed_Hide(true);
             window.clearInterval(PlayVod_streamCheckId);
@@ -724,26 +721,36 @@ function PlayVod_BindHlsListeners(seekOptions) {
         if ((seekTarget || commitJump) && !PlayVod_hlsSeekApplied) {
             try {
                 var target = Math.max(seekTarget, 0);
-                Play_avplay_hls_player.currentTime = target;
-                PlayVod_hlsSeekApplied = true;
                 if (commitJump) {
-                    PlayVod_CommitJump(target, fromStart);
-                    PlayVod_ProgresBarrUpdate(target, ChannelVod_DurationSeconds, true);
+                    Main_values.vodOffset = 0;
+                    PlayVod_SeekHls(target, fromStart);
                 } else {
+                    video.currentTime = target;
                     Main_values.vodOffset = 0;
                     PlayVod_currentTime = target * 1000;
                     PlayVod_ProgresBarrUpdate(target, ChannelVod_DurationSeconds, true);
                     Chat_offset = target;
                     if (PlayClip_HasVOD) Chat_Init();
                 }
+                PlayVod_hlsSeekApplied = true;
             } catch (e) {
                 PlaybackDiagnostics('Playback operation failed');
             }
         }
     });
 
+    video.addEventListener('seeked', function () {
+        if (video.playbackDisposed || video.playbackFailed || video !== Play_avplay_hls_player || !PlayVod_isOn || !PlayVod_useHls) return;
+        var jump = video.vodJump;
+        if (!jump || video.seeking || video.error) return;
+        video.vodJump = null;
+        PlayVod_CommitJump(jump.position, jump.fromStart);
+        PlayVod_ProgresBarrUpdate(jump.position, ChannelVod_DurationSeconds, true);
+    });
+
     Play_avplay_hls_player.addEventListener('timeupdate', function () {
         if (video.playbackDisposed || Play_avplay_hls_player !== video || !PlayVod_isOn || !PlayVod_useHls) return;
+        if (video.vodJump) return;
         var currentTime = Math.floor(Play_avplay_hls_player.currentTime * 1000);
         if (currentTime > 1000) PlayVod_switchingToHls = false;
         if (Play_avplay_hls_player.currentTime > 0) {
@@ -783,6 +790,12 @@ function PlayVod_BindHlsListeners(seekOptions) {
 
 function PlayVod_UseHlsFallback(reason, seekOffset, seekOptions) {
     if (!PlayVod_isOn || PlayVod_useHls) return;
+    // AVPlay can report the same seek failure through onerror before the seekTo callback.
+    if (PlayVod_nativeSeek && PlayVod_nativeSeek.attempt === Play_nativeAttempt) {
+        seekOffset = PlayVod_nativeSeek.position;
+        seekOptions = {commitJump: true, fromStart: PlayVod_nativeSeek.fromStart};
+        PlayVod_nativeSeek = null;
+    }
     Play_nativeAttempt++;
     if (!Play_HlsSupported || Play_PlayerMode !== Play_PLAYER_AUTO) {
         Play_StopAndClose();
@@ -829,8 +842,6 @@ function PlayVod_onPlayer(playerSelected) {
         var attempt = ++Play_nativeAttempt;
         var session = Play_sessionId;
         var isReplay = PlayVod_replay;
-
-        if (ChannelVod_DurationSeconds > 0 && Main_values.vodOffset > ChannelVod_DurationSeconds) Main_values.vodOffset = 0;
 
         var seekOffset = !isReplay ? Main_values.vodOffset : 0;
         if (seekOffset) {
@@ -882,11 +893,19 @@ function PlayVod_onPlayer(playerSelected) {
                             preparing = false;
                             //successCallback
                             console.log('Play_avplay.prepareAsync Vod OK:', 'date: ' + new Date());
-                            Play_avplay.play();
+                            try {
+                                Play_avplay.play();
+                            } catch (error) {
+                                PlayVod_UseHlsFallback('play failed', seekOffset, replayFallback);
+                                return;
+                            }
+                            if (attempt !== Play_nativeAttempt) return;
                             if (isReplay) PlayVod_ClearSavedPosition();
                             if (!ChannelVod_DurationSeconds && Play_avplay.getDuration) {
-                                ChannelVod_DurationSeconds = Play_avplay.getDuration() / 1000;
-                                Main_textContent('progress_bar_duration', Play_timeS(ChannelVod_DurationSeconds));
+                                try {
+                                    ChannelVod_DurationSeconds = Play_avplay.getDuration() / 1000;
+                                    Main_textContent('progress_bar_duration', Play_timeS(ChannelVod_DurationSeconds));
+                                } catch (ignore) {}
                             }
                             if (Play_ChatEnable && !Play_isChatShown()) Play_showChat();
 
@@ -1189,7 +1208,7 @@ function PlayVod_ProgresBarrUpdate(current_time_seconds, duration_seconds, updat
     if (update_bar) Play_ProgresBarrElm.style.width = (current_time_seconds / duration_seconds) * 100 + '%';
 }
 
-var PlayVod_nativeSeekId = 0;
+var PlayVod_nativeSeek = null;
 
 function PlayVod_JumpToStart() {
     if (!PlayVod_isOn || PlayClip_isOn || Play_isEndDialogVisible()) return;
@@ -1240,8 +1259,7 @@ function PlayVod_jump(fromStart) {
                 PlayClip_currentTime = position * 1000;
                 PlayVod_CommitJump(position, false);
             } else if (PlayVod_useHls && Play_avplay_hls_player) {
-                Play_avplay_hls_player.currentTime = position;
-                PlayVod_CommitJump(position, fromStart);
+                PlayVod_SeekHls(position, fromStart);
             } else if (Main_IsNotBrowser) {
                 PlayVod_SeekNative(position, fromStart);
             } else PlayVod_CommitJump(position, fromStart);
@@ -1261,21 +1279,35 @@ function PlayVod_jump(fromStart) {
     return true;
 }
 
+function PlayVod_SeekHls(position, fromStart) {
+    var video = Play_avplay_hls_player;
+    video.vodJump = null;
+    video.currentTime = position;
+    video.vodJump = {position: position, fromStart: fromStart};
+}
+
 function PlayVod_SeekNative(position, fromStart) {
-    var session = Play_sessionId, attempt = Play_nativeAttempt, seekId = ++PlayVod_nativeSeekId;
+    var seek = {attempt: Play_nativeAttempt, position: position, fromStart: !!fromStart};
+    PlayVod_nativeSeek = seek;
     function isCurrent() {
-        return session === Play_sessionId && attempt === Play_nativeAttempt && seekId === PlayVod_nativeSeekId &&
-            PlayVod_isOn && !PlayVod_useHls;
+        return seek === PlayVod_nativeSeek && seek.attempt === Play_nativeAttempt && PlayVod_isOn && !PlayVod_useHls;
     }
     function failed() {
-        if (isCurrent()) PlayVod_UseHlsFallback('seek failed', position, {commitJump: true, fromStart: !!fromStart});
+        if (isCurrent()) PlayVod_UseHlsFallback('seek failed');
     }
     try {
         if (Play_isIdleOrPlaying()) Play_avplay.pause();
         Play_avplay.seekTo(Math.max(position, 1) * 1000, function () {
             if (!isCurrent()) return;
+            try {
+                Play_avplay.play();
+            } catch (error) {
+                failed();
+                return;
+            }
+            if (!isCurrent()) return;
+            PlayVod_nativeSeek = null;
             PlayVod_CommitJump(position, fromStart);
-            Play_avplay.play();
         }, failed);
     } catch (error) {
         failed();

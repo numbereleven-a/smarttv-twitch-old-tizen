@@ -102,6 +102,10 @@ var Settings_value = {
         set_values: [''],
         defaultValue: 1
     },
+    about_app: {
+        values: ['OK'],
+        defaultValue: 1
+    },
     highlight_rewards: {
         //Migrated to dialog
         values: ['no', 'yes'],
@@ -271,6 +275,11 @@ function Settings_SetSettings() {
     Settings_value[key].values = [STR_CONTENT_LANG_SUMARRY];
 
     div += Settings_DivOptionNoSummary(key, STR_CHAT_OPTIONS);
+
+    key = 'about_app';
+    Settings_value_keys.push(key);
+    Settings_value[key].values = [STR_CONTENT_LANG_SUMARRY];
+    div += Settings_DivOptionNoSummary(key, STR_ABOUT);
 
     //live_feed_sort
     key = 'live_feed_sort';
@@ -491,6 +500,8 @@ function Settings_SetStrings() {
 
     //General settings
     Main_textContent('setting_title_general', STR_SETTINGS_GENERAL);
+    Main_textContent('about_app_name', STR_ABOUT);
+    Settings_value.about_app.values = [STR_CONTENT_LANG_SUMARRY];
 
     // Clock offset
     key = 'clock_offset';
@@ -878,12 +889,17 @@ Math.easeInOutQuad = function (t, b, c, d) {
 
 function Settings_handleKeyDown(event) {
     var key;
+    if (Main_isAboutDialogShown()) {
+        if (event.keyCode === KEY_ENTER || event.keyCode === KEY_RETURN_Q || event.keyCode === KEY_KEYBOARD_BACKSPACE || event.keyCode === KEY_RETURN)
+            Main_HideAboutDialog();
+        else Main_AboutPageKey(event.keyCode);
+        return;
+    }
     switch (event.keyCode) {
         case KEY_RETURN_Q:
         case KEY_KEYBOARD_BACKSPACE:
         case KEY_RETURN:
-            if (Main_isAboutDialogShown()) Main_HideAboutDialog();
-            else if (Main_isControlsDialogShown()) Main_HideControlsDialog();
+            if (Main_isControlsDialogShown()) Main_HideControlsDialog();
             else {
                 Settings_exit();
                 Main_SwitchScreen();
@@ -919,6 +935,7 @@ function Settings_handleKeyDown(event) {
             break;
         case KEY_ENTER:
             if (!Settings_cursorY) Languages_init();
+            else if (Settings_value_keys[Settings_cursorY] === 'about_app') Main_showAboutDialog();
             else if (Main_A_includes_B(Settings_value_keys[Settings_cursorY], 'chat_opt')) Settings_DialogShowChat();
             break;
         default:

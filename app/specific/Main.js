@@ -120,7 +120,7 @@ var Main_TwitchV5Flag_I = '?api_version=5';
 var Main_classThumb = 'stream_thumbnail_focused';
 var Main_DataAttribute = 'data_attribute';
 
-var Main_version = 401;
+var Main_version = '4.1.8';
 var Main_versionTag = '';
 var Main_IsNotBrowserVersion = '';
 
@@ -569,7 +569,18 @@ function Main_AboutDialogUpdateTime() {
 function Main_showAboutDialog() {
     Main_HideControlsDialog();
     Main_AboutDialogUpdateTime();
+    Main_AboutPageKey(KEY_UP);
     Main_ShowElement('dialog_about');
+}
+
+function Main_AboutPageKey(key) {
+    if (key === KEY_DOWN) {
+        Main_HideElement('about_project');
+        Main_ShowElement('about_details');
+    } else if (key === KEY_UP) {
+        Main_HideElement('about_details');
+        Main_ShowElement('about_project');
+    }
 }
 
 function Main_HideAboutDialog() {
@@ -852,6 +863,7 @@ function Main_videoCreatedAt(time) {
 }
 
 function Main_checkVersion() {
+    Main_textContent('about_version', Main_version);
     if (Main_IsNotBrowser) {
         var Appversion = null,
             TizenVersion = null,
@@ -861,6 +873,7 @@ function Main_checkVersion() {
 
         try {
             Appversion = tizen.application.getAppInfo().version;
+            Main_textContent('about_version', Appversion);
             console.log('App version: ' + Appversion);
             // Retrieving Platform Information https://developer.samsung.com/tv/develop/guides/fundamentals/retrieving-platform-information
             TizenVersion = tizen.systeminfo.getCapability('http://tizen.org/feature/platform.version');
@@ -901,7 +914,7 @@ function Main_checkVersion() {
 
             if (!Main_isReleased) console.log('Tizen ' + STR_VERSION + TizenVersion + ' | ' + 'TV: ' + Main_tvModel + ' | ' + 'FW: ' + fw);
 
-            if (value < Main_version) Main_ShowElement('label_update');
+            if (value < parseInt(Main_version.replace(/\./g, ''), 10)) Main_ShowElement('label_update');
         }
     }
     Main_RunningTime = Date.now();

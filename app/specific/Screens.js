@@ -649,6 +649,10 @@ function Screens_loadDataSuccessFinish() {
 
 function Screens_handleKeyControls(event) {
     switch (event.keyCode) {
+        case KEY_UP:
+        case KEY_DOWN:
+            if (Main_isAboutDialogShown()) Main_AboutPageKey(event.keyCode);
+            break;
         case KEY_ENTER:
         case KEY_RETURN_Q:
         case KEY_KEYBOARD_BACKSPACE:

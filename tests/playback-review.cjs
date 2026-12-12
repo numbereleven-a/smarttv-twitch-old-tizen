@@ -114,6 +114,7 @@ function env() {
     pause(){stats.nativePause++;},play(){stats.nativePlay++;},
     prepareAsync(ok,fail){stats.prepare++;stats.pendingPrepare.push(fail);stats.pendingReady.push(ok);}};
   c.Play_avplay_hls_player=element('video');
+  c.Play_ProgresBarrElm=element('div');
   return {c,stats,element};
 }
 const rendition = (name,w,h,codec='avc1.4d401f,mp4a.40.2') =>
@@ -863,6 +864,7 @@ check('HLS VOD consumes its restored seek and periodically saves the current pos
   c.PlayVod_currentTime=300000;c.PlayVod_SaveOffset();c.PlayVod_currentTime=360000;c.PlayVod_SaveOffset();
   assert.deepEqual(saved,[300,360]);assert.equal(c.Main_values.vodOffset,0);
   c.ChannelVod_DurationSeconds=3600;c.PlayVod_TimeToJump=600;c.PlayVod_jump();
+  c.Play_avplay_hls_player.dispatch('seeked');
   c.Play_avplay_hls_player.currentTime=900;c.Play_avplay_hls_player.dispatch('timeupdate');c.PlayVod_SaveOffset();
   c.Play_avplay_hls_player.currentTime=960;c.Play_avplay_hls_player.dispatch('timeupdate');c.PlayVod_SaveOffset();
   assert.deepEqual(saved,[300,360,600,900,960]);assert.equal(c.Main_values.vodOffset,0);
@@ -988,7 +990,10 @@ check('Delayed VOD metadata preserves playback time and obsolete metadata is ign
 check('From Start removes the old resume position after a successful seek only',()=>{
   const {c}=env();c.PlayVod_isOn=true;c.PlayVod_useHls=true;c.PlayClip_HasVOD=false;
   c.Main_values.ChannelVod_vodId='example';c.ChannelVod_DurationSeconds=3600;c.Main_SaveValues=()=>{};
-  c.PlayVod_VodIds['#example']=1200;c.PlayVod_JumpToStart();assert.equal(c.PlayVod_VodIds['#example'],undefined);
+  c.PlayVod_BindHlsListeners();
+  c.PlayVod_VodIds['#example']=1200;c.PlayVod_JumpToStart();
+  assert.equal(c.PlayVod_VodIds['#example'],1200);
+  c.Play_avplay_hls_player.dispatch('seeked');assert.equal(c.PlayVod_VodIds['#example'],undefined);
   c.PlayVod_VodIds['#example']=1200;c.Play_BufferDialogVisible=()=>true;
   c.PlayVod_JumpToStart();assert.equal(c.PlayVod_VodIds['#example'],1200);
 });
@@ -1159,18 +1164,54 @@ check('Closing during Auto VOD replay does not block loading the next VOD',()=>{
   assert.equal(stats.warning,0);assert.equal(stats.terminal,0);
   assert.equal(stats.requests.length,2);assert.ok(stats.requests[1].body.includes('vod-b'));
 });
+check('A forbidden channel cannot end a different LIVE session',()=>{
+  const {c,stats}=env();c.Play_isOn=true;c.Play_ForbiddenLive();
+  c.Play_offPlayer();c.Play_isOn=true;
+  stats.timers[0]();
+  assert.equal(stats.terminal,0);
+});
+check('Hiding a VOD cancels its pending playlist and leaving cancels offline resume',()=>{
+  const {c,stats}=env();
+  c.Chat_Pause=c.Play_ClearPlayer=c.UserLiveFeed_Hide=c.Main_SaveValues=c.Play_EndSet=c.Chat_Clear=()=>{};
+  c.Main_values.ChannelVod_vodId='example';c.Main_values.vodOffset=1800;
+  c.PlayVod_isOn=true;c.PlayVod_useHls=true;c.ChannelVod_DurationSeconds=3600;
+  c.PlayVod_state=c.Play_STATE_LOADING_PLAYLIST;c.PlayVod_tokenResponse={value:'example',signature:'example'};
+  c.Play_Headers=[];c.Main_vp9supported=false;c.PlayVod_loadDataRequest();
+  c.document.hidden=true;c.PlayVod_Resume();
+  const request=stats.requests[0];assert.ok(request.aborted);
+  request.respond('#EXTM3U\n'+rendition('720p',1280,720));
+  assert.equal(stats.videoPlay,0);assert.equal(c.Main_values.vodOffset,1800);
+  c.document.hidden=false;c.navigator.onLine=false;c.PlayVod_Resume();
+  const timer=c.Play_ResumeAfterOnlineId;assert.ok(stats.intervals.has(timer));
+  c.PlayVod_PreshutdownStream(true);assert.ok(!stats.intervals.has(timer));
+});
+check('A thrown AVPlay play() after async preparation falls back once or ends in Native mode',()=>{
+  for (const auto of [true,false]) {
+    const {c,stats}=env();
+    c.Play_PlayerMode=auto?c.Play_PLAYER_AUTO:c.Play_PLAYER_NATIVE;c.PlayVod_isOn=true;
+    c.ChannelVod_DurationSeconds=3600;c.PlayVod_playingUrl='https://example.invalid/vod';
+    c.Play_avplay.play=()=>{throw new Error('InvalidStateError');};
+    c.PlayVod_onPlayer(true);stats.pendingReady[0]();stats.timers[0]();
+    assert.equal(stats.videoPlay,auto?1:0);assert.equal(stats.terminal,auto?0:1);
+  }
+});
 check('Native seek fallback to HLS preserves the requested target including From Start',()=>{
   for (const fromStart of [false,true]) {
-    const {c}=env();const saves=[];
+    const {c,stats}=env();const saves=[];
     c.Main_SaveValues=()=>saves.push(c.Main_values.vodOffset);
     c.PlayVod_isOn=true;c.PlayVod_useHls=false;c.Play_PlayerMode=c.Play_PLAYER_AUTO;c.PlayClip_HasVOD=true;
     c.Main_values.ChannelVod_vodId='example';c.ChannelVod_DurationSeconds=3600;
     c.PlayVod_playingUrl='https://example.invalid/vod.m3u8';
-    c.PlayVod_currentTime=1200000;c.PlayVod_VodIds['#example']=1200;
+    let listener;c.Play_avplay.setListener=l=>listener=l;
+    c.PlayVod_onPlayer(true);stats.pendingReady[0]();listener.oncurrentplaytime(1200000);
+    c.PlayVod_VodIds['#example']=1200;
     let fail;c.Play_avplay.seekTo=(ms,ok,error)=>{fail=error;};
     if (fromStart) c.PlayVod_JumpToStart();
     else { c.PlayVod_TimeToJump=1500; c.PlayVod_jump(); }
+    if (fromStart) listener.onerror('PLAYER_ERROR_CONNECTION_FAILED');
     fail();
+    if (!fromStart) listener.onerror('PLAYER_ERROR_CONNECTION_FAILED');
+    assert.equal(stats.videoPlay,1);
     assert.equal(c.PlayVod_useHls,true);
     assert.equal(c.PlayVod_VodIds['#example'],1200);
     assert.equal(c.PlayVod_currentTime,1200000);
@@ -1179,6 +1220,9 @@ check('Native seek fallback to HLS preserves the requested target including From
     c.Play_avplay_hls_player.dispatch('loadedmetadata');
     const expected=fromStart?0:1500;
     assert.equal(c.Play_avplay_hls_player.currentTime,expected);
+    c.Play_avplay_hls_player.dispatch('timeupdate');
+    assert.equal(c.PlayVod_VodIds['#example'],1200);assert.deepEqual(saves,[]);
+    c.Play_avplay_hls_player.dispatch('seeked');
     assert.equal(c.PlayVod_currentTime,expected*1000);
     assert.equal(c.PlayVod_VodIds['#example'],fromStart?undefined:1500);
     assert.deepEqual(saves,[expected]);
@@ -1186,18 +1230,20 @@ check('Native seek fallback to HLS preserves the requested target including From
     assert.equal(c.Chat_offset,expected);
   }
 });
-check('Native VOD from a clip preserves its offset until AVPlay reports duration',()=>{
-  const valid=env();const seeks=[];let seekDone;
-  valid.c.Play_PlayerMode=valid.c.Play_PLAYER_AUTO;valid.c.PlayVod_isOn=true;valid.c.PlayVod_useHls=false;
-  valid.c.PlayVod_playingUrl='https://example.invalid/vod.m3u8';
-  valid.c.Main_values.vodOffset=1800;valid.c.ChannelVod_DurationSeconds=0;
-  valid.c.Play_avplay.getDuration=()=>7200000;
-  valid.c.Play_avplay.seekTo=(ms,ok)=>{seeks.push(ms);seekDone=ok;};
-  valid.c.PlayVod_onPlayer(true);
-  valid.stats.pendingReady[0]();
-  assert.equal(valid.c.ChannelVod_DurationSeconds,7200);
-  assert.deepEqual(seeks,[1800000]);
-  seekDone();assert.equal(valid.stats.nativePlay,1);
+check('Native VOD from a clip preserves its offset with missing or stale duration',()=>{
+  for (const duration of [0,1700]) {
+    const valid=env();const seeks=[];let seekDone;
+    valid.c.Play_PlayerMode=valid.c.Play_PLAYER_AUTO;valid.c.PlayVod_isOn=true;valid.c.PlayVod_useHls=false;
+    valid.c.PlayVod_playingUrl='https://example.invalid/vod.m3u8';
+    valid.c.Main_values.vodOffset=1800;valid.c.ChannelVod_DurationSeconds=duration;
+    valid.c.Play_avplay.getDuration=()=>7200000;
+    valid.c.Play_avplay.seekTo=(ms,ok)=>{seeks.push(ms);seekDone=ok;};
+    valid.c.PlayVod_onPlayer(true);
+    valid.stats.pendingReady[0]();
+    assert.equal(valid.c.ChannelVod_DurationSeconds,7200);
+    assert.deepEqual(seeks,[1800000]);
+    seekDone();assert.equal(valid.stats.nativePlay,1);
+  }
 
   const pastEnd=env();const invalidSeeks=[];
   pastEnd.c.Play_PlayerMode=pastEnd.c.Play_PLAYER_AUTO;pastEnd.c.PlayVod_isOn=true;pastEnd.c.PlayVod_useHls=false;

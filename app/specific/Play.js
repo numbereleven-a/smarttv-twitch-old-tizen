@@ -207,6 +207,7 @@ var Play_GoLivePending = false;
 function Play_InvalidateSession() {
     Play_sessionId++;
     Play_nativeAttempt++;
+    window.clearInterval(Play_ResumeAfterOnlineId);
     var requests = Play_requests;
     Play_requests = [];
     Play_autoRequest = null;
@@ -1357,7 +1358,7 @@ function Play_loadDataErrorFinish(error_410, Isforbiden) {
 function Play_ForbiddenLive() {
     Play_HideBufferDialog();
     Play_showWarningDialog(STR_FORBIDDEN);
-    window.setTimeout(function () {
+    Play_RetryLater(function () {
         if (Play_isOn) Play_CheckEndStart();
     }, 4000);
 }
