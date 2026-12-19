@@ -1925,12 +1925,17 @@ function Play_EndStart(hosting, PlayVodClip) {
 
 // Check if connection with twitch server is OK if not for 15s drop one quality
 function Play_CheckConnection(counter, PlayVodClip, DropOneQuality) {
+    var session = Play_sessionId, attempt = Play_nativeAttempt;
     var xmlHttp = new XMLHttpRequest();
+    Play_requests.push(xmlHttp);
     xmlHttp.timeout = 1000;
     xmlHttp.open('GET', 'https://static-cdn.jtvnw.net/jtv-static/404_preview-10x10.png?' + Math.random(), true);
 
     xmlHttp.onreadystatechange = function () {
         if (xmlHttp.readyState === 4) {
+            var index = Play_requests.indexOf(xmlHttp);
+            if (index !== -1) Play_requests.splice(index, 1);
+            if (session !== Play_sessionId || attempt !== Play_nativeAttempt || document.hidden) return;
             if (xmlHttp.status === 200) {
                 if (Play_isNotplaying()) {
                     DropOneQuality(counter > 2);
@@ -3460,9 +3465,7 @@ function Play_MakeControls() {
                 Play_onPlayer();
             } else if (PlayVodClip === 2) {
                 PlayVod_hidePanel();
-                if (Main_IsNotBrowser) {
-                    // Main_values.vodOffset = Play_avplay.getCurrentTime() / 1000;
-                }
+                if (Main_IsNotBrowser && !PlayVod_useHls && PlayVod_currentTime > 0) Main_values.vodOffset = PlayVod_currentTime / 1000;
                 PlayVod_quality = PlayVod_qualities[PlayVod_qualityIndex].id;
                 PlayVod_qualityPlaying = PlayVod_quality;
                 PlayVod_playingUrl = PlayVod_qualities[PlayVod_qualityIndex].url;

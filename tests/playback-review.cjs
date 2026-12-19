@@ -975,6 +975,15 @@ check('Forced Native VOD stops with an error instead of switching to HLS',()=>{
   c.PlayVod_UseHlsFallback('synthetic');assert.equal(c.PlayVod_useHls,false);
   assert.equal(stats.videoPlay,0);assert.equal(stats.terminal,1);assert.equal(stats.warning,1);
 });
+check('Changing Native VOD quality seeks back to the last playback position',()=>{
+  const {c,stats}=env();vm.runInContext(read('app/specific/PlayClip.js'),c);
+  c.Play_MakeControls();c.Play_PlayerMode=c.Play_PLAYER_NATIVE;c.PlayVod_isOn=true;c.PlayVod_useHls=false;
+  c.ChannelVod_DurationSeconds=3600;c.PlayVod_listener.oncurrentplaytime(1200000);
+  c.PlayVod_qualities=[{id:'720p',url:'https://example.invalid/720p',band:'',codec:'avc'}];c.PlayVod_qualityIndex=0;
+  let seek;c.Play_avplay.seekTo=(ms,ok)=>{seek=ms;ok();};
+  c.Play_controls[c.Play_controlsQuality].enterKey(2);stats.pendingReady[0]();
+  assert.equal(seek,1200000);assert.equal(stats.nativePlay,1);
+});
 check('Delayed VOD metadata preserves playback time and obsolete metadata is ignored',()=>{
   const {c}=env();const requests=[];
   c.Main_helix_api='https://example.invalid/';
@@ -987,12 +996,43 @@ check('Delayed VOD metadata preserves playback time and obsolete metadata is ign
   c.PlayVod_updateVodInfo();c.Play_InvalidateSession();c.PlayVod_currentTime=900000;requests[1][4](response);
   assert.equal(c.PlayVod_currentTime,900000);assert.equal(progress,600);
 });
+check('Resuming a VOD reloads missing metadata and rejects stale game and logo responses',()=>{
+  const {c,stats}=env(),requests=[];c.PlayVod_isOn=true;c.Main_values.ChannelVod_vodId='example';
+  vm.runInContext(read('app/specific/PlayClip.js'),c);
+  c.BasexmlHttpGet=(...args)=>requests.push(args);c.Main_helix_api=c.PlayClip_BaseClipUrl='https://example.invalid/';
+  c.Main_clientIdHeader='Client-ID';c.Main_Headers_Backup=[['Client-ID','example']];
+  c.PlayVod_loadData=c.Play_UpdateVideoStatus=()=>{};
+  c.Play_controls[c.Play_controlsGameCont]={setLable:()=>{}};
+  c.PlayVod_SetStart();c.Play_InvalidateSession();c.PlayVod_ResumeAfterOnline();
+  requests[0][4]('{"data":[]}');assert.equal(requests.length,2);
+  requests[1][5]();assert.match(requests[2][0],/videos\?id=example/);
+  const game=name=>JSON.stringify({data:{video:{game:{id:'1',displayName:name}}}});
+  stats.requests[1].respond(game('new'));stats.requests[0].respond(game('old'));
+  assert.ok(stats.requests[0].aborted);assert.equal(c.ChannelVod_game,'new');
+});
+check('A subscription warning or check cannot close a different VOD',()=>{
+  const {c,stats}=loginEnv();c.PlayVod_isOn=true;c.Main_kraken_api='https://example.invalid/';
+  c.Main_TwitchV5Flag_I='';c.Main_OAuth='';c.Main_Bearer_User_Headers.push(['Accept','application/json']);
+  let closed=0;c.PlayVod_shutdownStream=()=>closed++;
+  c.AddCode_CheckSub();stats.requests[0].respond('',422);const timeout=stats.timers.at(-1);
+  c.AddCode_CheckSub();c.Play_InvalidateSession();timeout();stats.requests[1].respond('',422);
+  assert.equal(stats.warning,1);assert.equal(closed,0);
+  c.PlayVod_NotSub();stats.timers.at(-1)();assert.equal(closed,1);
+});
+check('VOD requests increase their own timeout on retry independently of LIVE',()=>{
+  const {c,stats}=env();c.PlayVod_isOn=true;c.PlayVod_state=c.Play_STATE_LOADING_TOKEN;
+  c.Play_loadingDataTimeout=8000;c.Play_Headers=[];c.Play_vod_token='example';c.PlayVod_loadData();
+  stats.requests[0].respond('',503);assert.deepEqual(stats.requests.map(r=>r.timeout),[2000,2250]);
+});
 check('From Start removes the old resume position after a successful seek only',()=>{
   const {c}=env();c.PlayVod_isOn=true;c.PlayVod_useHls=true;c.PlayClip_HasVOD=false;
   c.Main_values.ChannelVod_vodId='example';c.ChannelVod_DurationSeconds=3600;c.Main_SaveValues=()=>{};
   c.PlayVod_BindHlsListeners();
   c.PlayVod_VodIds['#example']=1200;c.PlayVod_JumpToStart();
   assert.equal(c.PlayVod_VodIds['#example'],1200);
+  c.Play_avplay_hls_player.currentTime=900;c.Play_avplay_hls_player.dispatch('seeked');
+  assert.equal(c.PlayVod_VodIds['#example'],900);assert.equal(c.Chat_offset,900);assert.equal(c.PlayVod_currentTime,900000);
+  c.PlayVod_JumpToStart();
   c.Play_avplay_hls_player.dispatch('seeked');assert.equal(c.PlayVod_VodIds['#example'],undefined);
   c.PlayVod_VodIds['#example']=1200;c.Play_BufferDialogVisible=()=>true;
   c.PlayVod_JumpToStart();assert.equal(c.PlayVod_VodIds['#example'],1200);
@@ -1177,7 +1217,9 @@ check('Hiding a VOD cancels its pending playlist and leaving cancels offline res
   c.PlayVod_isOn=true;c.PlayVod_useHls=true;c.ChannelVod_DurationSeconds=3600;
   c.PlayVod_state=c.Play_STATE_LOADING_PLAYLIST;c.PlayVod_tokenResponse={value:'example',signature:'example'};
   c.Play_Headers=[];c.Main_vp9supported=false;c.PlayVod_loadDataRequest();
+  c.Play_CheckConnection(3,2,()=>stats.drop++);
   c.document.hidden=true;c.PlayVod_Resume();
+  assert.ok(stats.requests[1].aborted);stats.requests[1].respond('');assert.equal(stats.drop,0);
   const request=stats.requests[0];assert.ok(request.aborted);
   request.respond('#EXTM3U\n'+rendition('720p',1280,720));
   assert.equal(stats.videoPlay,0);assert.equal(c.Main_values.vodOffset,1800);

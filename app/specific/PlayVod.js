@@ -115,10 +115,7 @@ function PlayVod_Start() {
     PlayClip_HideShowNext(1, 0);
     PlayVod_isOn = true;
 
-    if (Main_values.vodOffset) {
-        // this is a vod coming from a clip or from restore playback
-        PlayVod_PrepareLoad();
-    } else {
+    if (!Main_values.vodOffset) {
         PlayVod_updateStreamerInfoValues();
         Main_innerHTML('stream_info_title', ChannelVod_title);
         Main_textContent('stream_info_game', ChannelVod_game);
@@ -144,6 +141,7 @@ function PlayVod_Start() {
 }
 
 function PlayVod_SetStart() {
+    PlayVod_PrepareLoad();
     PlayVod_updateStreamLogo();
     PlayVod_get_vod_extra_info();
     Play_UpdateVideoStatus();
@@ -199,10 +197,18 @@ function PlayVod_PrepareLoad() {
     PlayVod_loadingInfoDataTimeout = 10000;
 }
 
+function PlayVod_ForCurrentSession(callback) {
+    var session = Play_sessionId, vodId = Main_values.ChannelVod_vodId;
+    return function (value) {
+        if (session === Play_sessionId && PlayVod_isOn && vodId === Main_values.ChannelVod_vodId) callback(value);
+    };
+}
+
 function PlayVod_updateStreamLogo() {
     var theUrl = Main_helix_api + 'users?id=' + Main_values.Main_selectedChannel_id;
 
-    BasexmlHttpGet(theUrl, PlayVod_loadingInfoDataTimeout, 2, null, PlayVod_updateStreamLogoValues, noop_fun, false, null, true);
+    BasexmlHttpGet(theUrl, PlayVod_loadingInfoDataTimeout, 2, null,
+        PlayVod_ForCurrentSession(PlayVod_updateStreamLogoValues), PlayVod_ForCurrentSession(PlayVod_updateVodInfo), false, null, true);
 }
 
 function PlayVod_updateStreamLogoValues(responseText) {
@@ -223,6 +229,7 @@ var previewUrl = '{"query":"{video(id:\\"%x\\"){game{displayName, id},seekPrevie
 
 function PlayVod_get_vod_extra_info() {
     var xmlHttp = new XMLHttpRequest();
+    Play_requests.push(xmlHttp);
 
     xmlHttp.open('POST', PlayClip_BaseClipUrl, true);
     xmlHttp.timeout = PlayClip_loadingDataTimeout;
@@ -231,13 +238,15 @@ function PlayVod_get_vod_extra_info() {
 
     xmlHttp.ontimeout = function () {};
 
-    xmlHttp.onreadystatechange = function () {
+    xmlHttp.onreadystatechange = PlayVod_ForCurrentSession(function () {
         if (xmlHttp.readyState === 4) {
+            var index = Play_requests.indexOf(xmlHttp);
+            if (index !== -1) Play_requests.splice(index, 1);
             if (xmlHttp.status === 200) {
                 PlayVod_get_vod_extra_infoResult(xmlHttp.responseText);
             }
         }
-    };
+    });
 
     xmlHttp.send(previewUrl.replace('%x', Main_values.ChannelVod_vodId));
 }
@@ -287,12 +296,8 @@ function PlayVod_updateStreamerInfoValues() {
 function PlayVod_updateVodInfo() {
     // https://dev.twitch.tv/docs/api/reference#get-videos
     var theUrl = Main_helix_api + 'videos?id=' + Main_values.ChannelVod_vodId;
-    var session = Play_sessionId, vodId = Main_values.ChannelVod_vodId;
-    BasexmlHttpGet(theUrl, PlayVod_loadingInfoDataTimeout, 2, null, function (response) {
-        if (session === Play_sessionId && PlayVod_isOn && vodId === Main_values.ChannelVod_vodId) PlayVod_updateVodInfoPannel(response);
-    }, function () {
-        if (session === Play_sessionId && PlayVod_isOn && vodId === Main_values.ChannelVod_vodId) PlayVod_updateVodInfoError();
-    }, false, null, true);
+    BasexmlHttpGet(theUrl, PlayVod_loadingInfoDataTimeout, 2, null,
+        PlayVod_ForCurrentSession(PlayVod_updateVodInfoPannel), PlayVod_ForCurrentSession(PlayVod_updateVodInfoError), false, null, true);
 }
 
 function PlayVod_updateVodInfoError() {
@@ -398,6 +403,7 @@ function PlayVod_ResumeAfterOnline() {
     if (navigator.onLine || Play_ResumeAfterOnlineCounter > 200) {
         window.clearInterval(Play_ResumeAfterOnlineId);
         PlayVod_state = Play_STATE_LOADING_TOKEN;
+        PlayVod_SetStart();
         PlayVod_loadData();
     }
     Play_ResumeAfterOnlineCounter++;
@@ -457,7 +463,7 @@ function PlayVod_loadDataRequest() {
             xmlHttp.open('GET', theUrl, true);
         }
 
-        xmlHttp.timeout = Play_loadingDataTimeout;
+        xmlHttp.timeout = PlayVod_loadingDataTimeout;
         if (Play_Headers && Play_Headers.length) {
             var len = Play_Headers.length;
 
@@ -575,20 +581,18 @@ function PlayVod_loadDataCheckSub() {
         AddCode_Channel_id = Main_values.Main_selectedChannel_id;
         AddCode_CheckSub();
     } else {
-        Play_HideBufferDialog();
-        Play_showWarningDialog(STR_IS_SUB_ONLY + STR_IS_SUB_NOOAUTH);
-        window.setTimeout(function () {
-            if (PlayVod_isOn) PlayVod_shutdownStream();
-        }, 4000);
+        PlayVod_SubWarning(STR_IS_SUB_NOOAUTH);
     }
 }
 
 function PlayVod_NotSub() {
+    PlayVod_SubWarning(STR_IS_SUB_NOT_SUB);
+}
+
+function PlayVod_SubWarning(reason) {
     Play_HideBufferDialog();
-    Play_showWarningDialog(STR_IS_SUB_ONLY + STR_IS_SUB_NOT_SUB);
-    window.setTimeout(function () {
-        if (PlayVod_isOn) PlayVod_shutdownStream();
-    }, 4000);
+    Play_showWarningDialog(STR_IS_SUB_ONLY + reason);
+    Play_RetryLater(PlayVod_shutdownStream, 4000);
 }
 
 function PlayVod_isSub() {
@@ -600,11 +604,7 @@ function PlayVod_isSub() {
         PlayVod_state = Play_STATE_LOADING_TOKEN;
         PlayVod_loadData();
     } else {
-        Play_HideBufferDialog();
-        Play_showWarningDialog(STR_IS_SUB_ONLY + STR_IS_SUB_IS_SUB + STR_410_FEATURING);
-        window.setTimeout(function () {
-            if (PlayVod_isOn) PlayVod_shutdownStream();
-        }, 4000);
+        PlayVod_SubWarning(STR_IS_SUB_IS_SUB + STR_410_FEATURING);
     }
 }
 
@@ -744,8 +744,10 @@ function PlayVod_BindHlsListeners(seekOptions) {
         var jump = video.vodJump;
         if (!jump || video.seeking || video.error) return;
         video.vodJump = null;
-        PlayVod_CommitJump(jump.position, jump.fromStart);
-        PlayVod_ProgresBarrUpdate(jump.position, ChannelVod_DurationSeconds, true);
+        // The player can clamp a seek to the available range of a growing VOD.
+        var position = video.currentTime;
+        PlayVod_CommitJump(position, jump.fromStart && position < 1);
+        PlayVod_ProgresBarrUpdate(position, ChannelVod_DurationSeconds, true);
     });
 
     Play_avplay_hls_player.addEventListener('timeupdate', function () {
@@ -1283,7 +1285,7 @@ function PlayVod_SeekHls(position, fromStart) {
     var video = Play_avplay_hls_player;
     video.vodJump = null;
     video.currentTime = position;
-    video.vodJump = {position: position, fromStart: fromStart};
+    video.vodJump = {fromStart: fromStart};
 }
 
 function PlayVod_SeekNative(position, fromStart) {

@@ -625,7 +625,7 @@ function AddCode_CheckSub() {
 function AddCode_RequestCheckSub() {
     var theUrl = Main_kraken_api + 'users/' + AddUser_UsernameArray[0].id + '/subscriptions/' + AddCode_Channel_id + Main_TwitchV5Flag_I;
 
-    AddCode_BasexmlHttpGet(theUrl, 'GET', 3, Main_OAuth + AddUser_UsernameArray[0].access_token, AddCode_RequestCheckSubReady);
+    AddCode_BasexmlHttpGet(theUrl, 'GET', 3, Main_OAuth + AddUser_UsernameArray[0].access_token, PlayVod_ForCurrentSession(AddCode_RequestCheckSubReady));
 }
 
 function AddCode_RequestCheckSubReady(xmlHttp) {
@@ -647,7 +647,7 @@ function AddCode_RequestCheckSubReady(xmlHttp) {
             } else AddCode_RequestCheckSubError();
         } else if (xmlHttp.status === 401 || xmlHttp.status === 403) {
             //token expired
-            AddCode_refreshTokens(0, 0, AddCode_CheckSub, AddCode_RequestCheckSubfail);
+            AddCode_refreshTokens(0, 0, PlayVod_ForCurrentSession(AddCode_CheckSub), PlayVod_ForCurrentSession(AddCode_RequestCheckSubfail));
         } else {
             // internet error
             AddCode_RequestCheckSubError();

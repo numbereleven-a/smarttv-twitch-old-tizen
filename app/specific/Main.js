@@ -120,7 +120,7 @@ var Main_TwitchV5Flag_I = '?api_version=5';
 var Main_classThumb = 'stream_thumbnail_focused';
 var Main_DataAttribute = 'data_attribute';
 
-var Main_version = '4.1.8';
+var Main_version = '4.1.9';
 var Main_versionTag = '';
 var Main_IsNotBrowserVersion = '';
 
